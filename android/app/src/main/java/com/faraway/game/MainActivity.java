@@ -10,6 +10,7 @@ import android.view.WindowManager;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 
+/** A bare full-screen WebView that runs the WebGL game shipped in the assets. */
 public class MainActivity extends Activity {
     private WebView web;
 
@@ -17,23 +18,29 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         Window w = getWindow();
-        w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON | WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                | WindowManager.LayoutParams.FLAG_FULLSCREEN
+                | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED);
         if (Build.VERSION.SDK_INT >= 28) {
-            w.getAttributes().layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            w.getAttributes().layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         }
         web = new WebView(this);
-        web.setBackgroundColor(Color.rgb(242, 195, 176));
+        web.setBackgroundColor(Color.rgb(145, 219, 104));
+        web.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         web.setVerticalScrollBarEnabled(false);
         web.setHorizontalScrollBarEnabled(false);
         web.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        web.setHapticFeedbackEnabled(false);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
-        s.setDomStorageEnabled(true);
-        s.setMediaPlaybackRequiresUserGesture(false);
         s.setAllowFileAccess(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setSupportZoom(false);
+        s.setBuiltInZoomControls(false);
         setContentView(web);
         hideSystemUi();
-        web.loadUrl("file:///android_asset/www/index.html");
+        web.loadUrl("file:///android_asset/index.html");
     }
 
     @SuppressWarnings("deprecation")
@@ -54,11 +61,20 @@ public class MainActivity extends Activity {
     }
 
     @Override
-    protected void onPause() { super.onPause(); if (web != null) { web.onPause(); web.pauseTimers(); } }
+    protected void onPause() {
+        super.onPause();
+        if (web != null) { web.onPause(); web.pauseTimers(); }
+    }
 
     @Override
-    protected void onResume() { super.onResume(); if (web != null) { web.onResume(); web.resumeTimers(); } }
+    protected void onResume() {
+        super.onResume();
+        if (web != null) { web.onResume(); web.resumeTimers(); }
+    }
 
     @Override
-    protected void onDestroy() { if (web != null) web.destroy(); super.onDestroy(); }
+    protected void onDestroy() {
+        if (web != null) web.destroy();
+        super.onDestroy();
+    }
 }

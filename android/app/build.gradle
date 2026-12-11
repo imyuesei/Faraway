@@ -5,17 +5,29 @@ android {
     compileSdk 34
     defaultConfig {
         applicationId 'com.faraway.game'
-        minSdk 24
+        minSdk 21
         targetSdk 34
-        versionCode 1
-        versionName '0.1.0'
+        versionCode 2
+        versionName '1.0.0'
+    }
+    signingConfigs {
+        // A fixed, public key so every build can be installed over the previous one.
+        release {
+            storeFile rootProject.file('faraway.keystore')
+            storePassword 'faraway'
+            keyAlias 'faraway'
+            keyPassword 'faraway'
+        }
     }
     buildTypes {
         release {
             minifyEnabled false
-            // signed with the standard debug key so the APK installs directly
-            signingConfig signingConfigs.debug
+            signingConfig signingConfigs.release
         }
+    }
+    sourceSets {
+        // the game itself lives in /web and is shipped as-is
+        main { assets.srcDirs = ['../../web'] }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
