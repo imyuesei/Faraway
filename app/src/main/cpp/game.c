@@ -2,8 +2,8 @@
 // so the shaders here mostly do: baked colour -> view-dependent sky-coloured fog.
 //
 // Draw order (front-to-back opaque, then sky, then sorted transparents):
-//   character, ruins+underside, ground, grass, rocks, distant islands,
-//   cloud sea, sky (z = far, only fills uncovered pixels),
+//   character, stones, ground, grass (instanced chunks), distant islands,
+//   water (blended, depth-writing), sky (z = far, only fills uncovered pixels),
 //   blob shadow, cloud puffs, light shafts, motes, sun glow, joystick.
 #include <stdlib.h>
 #include <string.h>
@@ -42,12 +42,14 @@ static const char *GROUND_VS = VS_HDR SKY_GLSL
 "uniform mat4 uVP; uniform mat4 uModel; uniform float uFogBoost;\n"
 "out vec4 vCol; out vec4 vExt; out vec3 vFogCol; out float vFog; out vec2 vShUV; out vec3 vWP; out vec3 vLP;\n"
 "void main(){ vec4 wp = uModel*vec4(aPos,1.0); gl_Position = uVP*wp; vec3 v = wp.xyz-uCamPos; float d = length(v);\n"
-"  vFogCol = skyColor(v/d); vFog = clamp(fogAmt(wp.xyz,d)+uFogBoost,0.0,1.0); vShUV = aPos.xz*(1.0/72.0)+0.5; vCol=aCol; vExt=aExt; vWP=wp.xyz; vLP=aPos; }\n";
+"  vFogCol = skyColor(v/d); vFog = clamp(fogAmt(wp.xyz,d)+uFogBoost,0.0,1.0); vShUV = aPos.xz*(1.0/104.0)+0.5; vCol=aCol; vExt=aExt; vWP=wp.xyz; vLP=aPos; }\n";
 static const char *GROUND_FS = FS_HDR DITHER_GLSL
 "uniform highp vec3 uCamPos; uniform sampler2D uShadow; uniform sampler2D uNoise; uniform vec3 uSunCol; uniform vec3 uAmb;\n"
 "in vec4 vCol; in vec4 vExt; in vec3 vFogCol; in float vFog; in vec2 vShUV; in highp vec3 vWP; in highp vec3 vLP; out vec4 o;\n"
 "void main(){ vec2 sa = texture(uShadow, vShUV).rg;\n"
 "  highp vec2 nuv = vLP.xz*0.045; vec3 alb = vCol.rgb*(0.88+0.24*texture(uNoise, nuv).r);\n"
+"  highp vec2 suv = vLP.xz*0.55; float sk = texture(uNoise, suv).g;\n"
+"  alb *= 1.0 + smoothstep(0.80, 0.97, sk)*0.22 - smoothstep(0.22, 0.04, sk)*0.10;\n"
 "  vec3 c = alb*(uAmb*vExt.g*sa.g + uSunCol*vExt.r*sa.r);\n"
 "  vec3 vd = normalize(vWP-uCamPos);\n"
 "  highp vec2 guv = vLP.xz*0.23 + vd.xz*0.04; float g = texture(uNoise, guv).g;\n"
@@ -65,21 +67,35 @@ static const char *BAKED_FS = FS_HDR DITHER_GLSL
 "in vec3 vCol; in vec3 vFogCol; in float vFog; out vec4 o;\n"
 "void main(){ o = vec4(mix(vCol, vFogCol, vFog)+dither(), 1.0); }\n";
 
+// Meadow grass: one 5-vertex blade, instanced per chunk. Blades are randomly ordered
+// inside each chunk, so drawing only the first N thins the field evenly with distance;
+// blades near the cut-off shrink to nothing so the LOD change never pops.
 static const char *GRASS_VS = VS_HDR SKY_GLSL
-"layout(location=0) in vec3 aPos; layout(location=1) in vec4 aCol; layout(location=2) in vec4 aExt;\n"
-"uniform mat4 uVP; uniform vec3 uPlayer; uniform sampler2D uShadow; uniform vec3 uSunCol; uniform vec3 uAmb;\n"
+"layout(location=0) in vec2 aV; layout(location=1) in vec3 aRoot; layout(location=2) in vec4 aD;\n"
+"uniform mat4 uVP; uniform vec3 uPlayer; uniform sampler2D uShadow; uniform vec3 uSunCol; uniform vec3 uAmb; uniform vec3 uRight; uniform float uDrawn;\n"
 "out vec3 vCol; out vec3 vFogCol; out float vFog;\n"
-"void main(){ vec3 p = aPos; float w = aExt.r;\n"
-"  float ph = uTime*1.7 + p.x*0.35 + p.z*0.27;\n"
-"  p.xz += vec2(sin(ph)*0.09 + sin(ph*2.3+1.0)*0.035, cos(ph*0.8)*0.05)*w;\n"
-"  vec2 dv = p.xz - uPlayer.xz; float dl = length(dv) + 1e-3;\n"
-"  float push = max(0.0, 1.0 - dl/1.0)*w*step(abs(p.y-uPlayer.y), 1.5);\n"
-"  p.xz += dv/dl*push*0.4; p.y -= push*0.22;\n"
-"  vec2 sa = textureLod(uShadow, aPos.xz*(1.0/72.0)+0.5, 0.0).rg;\n"
-"  vec3 c = aCol.rgb*(uAmb*sa.g*mix(0.55,1.0,w) + uSunCol*0.8*sa.r);\n"
+"void main(){ float fl = aD.w; float t = aV.y;\n"
+"  float lod = smoothstep(1.0, 0.7, float(gl_InstanceID)/uDrawn);\n"
+"  float h = mix(0.14, 0.40, aD.x)*mix(1.0, 0.6, fl)*lod;\n"
+"  float ang = aD.y*6.2831;\n"
+"  vec3 side = normalize(mix(uRight, vec3(cos(ang),0.0,sin(ang)), 0.35))*0.040*mix(1.0, 1.4, fl);\n"
+"  vec3 p = aRoot + side*aV.x + vec3(0.0, h*t, 0.0);\n"
+"  float gust = sin(uTime*1.2 - aRoot.x*0.16 - aRoot.z*0.10)*0.5 + 0.5;\n"
+"  float ph = uTime*2.1 + aRoot.x*0.6 + aRoot.z*0.45 + aD.y*3.0;\n"
+"  vec2 wind = vec2(0.8, 0.45)*(gust*gust*0.16 + sin(ph)*0.03) + vec2(cos(ph*0.7), sin(ph*0.9))*0.02;\n"
+"  p.xz += wind*t*t*h*2.2 + vec2(cos(ang*3.0), sin(ang*3.0))*t*t*h*0.18;\n"
+"  vec2 dv = aRoot.xz - uPlayer.xz; float dl = length(dv) + 1e-3;\n"
+"  float push = max(0.0, 1.0 - dl/0.9)*step(abs(aRoot.y - uPlayer.y), 1.5);\n"
+"  p.xz += dv/dl*push*0.35*t; p.y -= push*0.5*h*t;\n"
+"  vec4 sh = textureLod(uShadow, aRoot.xz*(1.0/104.0)+0.5, 0.0);\n"
+"  vec3 base = vec3(0.46, 0.66, 0.36)*mix(0.92, 1.06, aD.z);\n"
+"  vec3 tip = mix(vec3(0.54, 0.76, 0.46), vec3(0.64, 0.84, 0.52), aD.z);\n"
+"  tip = mix(tip, vec3(1.0, 0.98, 0.93), fl);\n"
+"  vec3 alb = mix(base, tip, smoothstep(0.0, 1.0, t));\n"
+"  vec3 c = alb*(uAmb*sh.g + uSunCol*mix(0.44, 0.62, t)*sh.r) + vec3(0.9,1.0,0.7)*gust*t*0.04;\n"
 "  vec3 v = p - uCamPos; float d = length(v); vec3 vd = v/d;\n"
-"  c += vec3(1.0,0.78,0.42)*pow(max(dot(vd,uSunDir),0.0),3.0)*w*sa.r*0.55;\n"
-"  gl_Position = uVP*vec4(p,1.0); vCol = c; vFogCol = skyColor(vd); vFog = fogAmt(p,d); }\n";
+"  c += vec3(1.0, 0.85, 0.5)*pow(max(dot(vd, uSunDir), 0.0), 3.0)*t*sh.r*0.16;\n"
+"  gl_Position = uVP*vec4(p, 1.0); vCol = c; vFogCol = skyColor(vd); vFog = fogAmt(p, d); }\n";
 
 static const char *CHAR_VS = VS_HDR SKY_GLSL
 "layout(location=0) in vec3 aPos; layout(location=1) in vec4 aNrm; layout(location=2) in vec4 aCol; layout(location=3) in float aBone;\n"
@@ -110,20 +126,39 @@ static const char *SKY_FS = FS_HDR SKY_GLSL DITHER_GLSL
 "  c += vec3(1.0,0.95,0.85)*smoothstep(0.9993, 0.9997, s)*1.2;\n"
 "  o = vec4(c + dither(), 1.0); }\n";
 
-static const char *SEA_VS = VS_HDR
+static const char *WATER_VS = VS_HDR
 "layout(location=0) in vec2 aXZ; uniform mat4 uVP; uniform highp vec3 uCamPos; uniform float uY; out vec3 vWP;\n"
 "void main(){ vec3 p = vec3(uCamPos.x + aXZ.x*2600.0, uY, uCamPos.z + aXZ.y*2600.0); vWP = p; gl_Position = uVP*vec4(p,1.0); }\n";
-static const char *SEA_FS = FS_HDR SKY_GLSL DITHER_GLSL
-"uniform sampler2D uNoise; in highp vec3 vWP; out vec4 o;\n"
-"float h(highp vec2 uv){ return texture(uNoise, uv).r*0.62 + texture(uNoise, uv*2.9+vec2(0.31,0.17)-uTime*0.0011).r*0.38; }\n"
-"void main(){ highp vec2 uv = vWP.xz*0.0032 + vec2(uTime*0.0016, uTime*0.0005);\n"
-"  float a = h(uv); float b = h(uv + uSunDir.xz*0.012);\n"
-"  float lit = clamp((a-b)*9.0 + 0.55, 0.0, 1.0);\n"
-"  vec3 c = mix(vec3(0.70,0.66,0.86), vec3(1.0,0.93,0.86), lit) * mix(0.86, 1.05, a);\n"
-"  vec3 v = vWP - uCamPos; float d = length(v); vec3 vd = v/d;\n"
-"  c += vec3(1.0,0.75,0.5)*pow(max(dot(vd,uSunDir),0.0),5.0)*0.25;\n"
-"  float f = 1.0 - exp(-d*0.0021);\n"
-"  o = vec4(mix(c, skyColor(vd), f) + dither(), 1.0); }\n";
+// Water: two scrolling normal-map samples, analytic sky reflection with Fresnel, sun glint + glitter,
+// depth from the baked height map -> turquoise shallows, see-through shore and a breathing foam line.
+static const char *WATER_FS = FS_HDR SKY_GLSL DITHER_GLSL
+"uniform sampler2D uNoise; uniform sampler2D uShadow; uniform sampler2D uWaterN; in highp vec3 vWP; out vec4 o;\n"
+"void main(){\n"
+"  highp vec2 uv1 = vWP.xz*0.06 + uTime*vec2(0.016, 0.009);\n"
+"  highp vec2 uv2 = vWP.xz*0.10 + uTime*vec2(-0.011, 0.014);\n"
+"  vec2 w = texture(uWaterN, uv1).rg + texture(uWaterN, uv2).rg - 1.0;\n"
+"  highp vec3 v = vWP - uCamPos; highp float dist = length(v); vec3 vd = v/dist;\n"
+"  float calm = clamp(dist/160.0, 0.0, 0.85);\n"
+"  vec3 n = normalize(vec3(w.x*(1.0-calm), 1.0, w.y*(1.0-calm)));\n"
+"  vec3 r = reflect(vd, n); r.y = abs(r.y);\n"
+"  vec4 hs = texture(uShadow, vWP.xz*(1.0/104.0)+0.5);\n"
+"  float depth = max(-(hs.a*4.0 - 3.0), 0.0) + max(-(hs.b*16.0 - 8.0) - 3.0, 0.0);\n"
+"  float fres = 0.05 + 0.95*pow(1.0 - max(dot(-vd, n), 0.0), 4.0);\n"
+"  vec3 body = mix(vec3(0.34, 0.82, 0.80), vec3(0.10, 0.36, 0.60), smoothstep(0.2, 5.0, depth))*mix(0.78, 1.0, hs.r);\n"
+"  vec3 c = mix(body, skyColor(r), fres*0.9);\n"
+"  float sd = max(dot(r, uSunDir), 0.0);\n"
+"  c += vec3(1.0, 0.88, 0.66)*(pow(sd, 300.0)*3.0 + pow(sd, 20.0)*0.22)*hs.r;\n"
+"  highp vec2 guv = vWP.xz*0.45 + w*0.25; float g = texture(uNoise, guv).g;\n"
+"  c += vec3(1.0, 0.92, 0.78)*smoothstep(0.93, 0.99, g)*pow(sd, 4.0)*1.6*(1.0-calm);\n"
+"  highp vec2 fuv = vWP.xz*0.02; highp vec2 fuv2 = vWP.xz*0.3 + w*0.15;\n"
+"  float wv = 0.20 + 0.12*sin(uTime*1.1 + texture(uNoise, fuv).r*12.0);\n"
+"  float foam = smoothstep(0.14, 0.0, abs(depth - wv))*0.65;\n"
+"  foam = clamp(foam*smoothstep(0.25, 0.75, texture(uNoise, fuv2).r + foam*0.3), 0.0, 1.0);\n"
+"  c = mix(c, vec3(1.0, 0.98, 0.95)*(0.8 + 0.3*hs.r), foam);\n"
+"  float alpha = clamp(smoothstep(0.0, 1.5, depth)*0.85 + fres*0.45 + foam, 0.0, 1.0)*smoothstep(0.0, 0.10, depth);\n"
+"  float f = 1.0 - exp(-dist*0.0024);\n"
+"  c = mix(c, skyColor(vd), f); alpha = mix(alpha, 1.0, f);\n"
+"  o = vec4((c + dither())*alpha, alpha); }\n";
 
 static const char *PUFF_VS = VS_HDR SKY_GLSL
 "layout(location=0) in vec2 aCorner; layout(location=1) in vec4 aInst; layout(location=2) in vec4 aInst2;\n"
@@ -136,14 +171,14 @@ static const char *PUFF_FS = FS_HDR
 "uniform highp vec3 uSunDir; uniform highp vec3 uRight; uniform highp vec3 uUp; uniform vec3 uBack; uniform sampler2D uNoise;\n"
 "in vec2 vUV; in vec3 vFogCol; in float vFog; in highp float vSeed; out vec4 o;\n"
 "void main(){ float r2 = dot(vUV,vUV);\n"
-"  highp vec2 euv = vUV*0.28 + vSeed*7.31; float e = texture(uNoise, euv).r;\n"
-"  float alpha = smoothstep(1.0, 0.45, r2 + (e-0.5)*0.8);\n"
+"  highp vec2 euv = vUV*0.28 + vSeed*7.31; float e = texture(uNoise, euv).r*0.6 + texture(uNoise, euv*2.3 + 0.5).r*0.4;\n"
+"  float alpha = smoothstep(1.0, 0.30, r2 + (e-0.5)*1.3);\n"
 "  if (alpha < 0.004) discard;\n"
 "  vec3 n = normalize(uRight*vUV.x + uUp*vUV.y + uBack*sqrt(max(1.0-r2, 0.02)));\n"
 "  float nl = dot(n, uSunDir)*0.5+0.5;\n"
-"  vec3 c = mix(vec3(0.72,0.69,0.87), vec3(1.0,0.95,0.90), smoothstep(0.15, 0.95, nl));\n"
+"  vec3 c = mix(vec3(0.80,0.76,0.90), vec3(1.0,0.97,0.94), smoothstep(0.05, 0.9, nl + (e-0.5)*0.5));\n"
 "  float back = pow(max(dot(-uBack, uSunDir), 0.0), 4.0);\n"
-"  c += vec3(1.0,0.82,0.58)*back*smoothstep(0.35, 1.0, r2)*0.7;\n"
+"  c += vec3(1.0,0.84,0.62)*back*smoothstep(0.4, 1.0, r2)*(1.0-alpha)*0.9;\n"
 "  c = mix(c, vFogCol, vFog);\n"
 "  o = vec4(c*alpha, alpha); }\n";
 
@@ -188,16 +223,17 @@ static const char *BLOB_FS = FS_HDR
 // ======================================================================= GL state
 typedef struct { GLuint vao, vbo, ibo; int count; int indexed; } Mesh;
 typedef struct { GLuint p; GLint vp, model, cam, sun, time, fogb, shadow, noise, suncol, amb, player, bones, shade,
-                 fwd, right, up, back, tan, y, px, rect, intensity, col, ring, c, a1, a2, s; } Prog;
+                 fwd, right, up, back, tan, y, px, rect, intensity, col, ring, c, a1, a2, s, drawn, waternrm; } Prog;
 
 static struct {
-    Prog ground, baked, grass, chr, sky, sea, puff, mote, shaft, glow, ui, blob;
-    Mesh m_ground, m_baked, m_grass, m_char, m_rocks[8];
+    Prog ground, baked, grass, chr, sky, water, puff, mote, shaft, glow, ui, blob;
+    Mesh m_ground, m_baked, m_char;
+    GLuint grass_vao, grass_vbo, blade_vbo;
     GLuint quad_vbo, quad_vao, empty_vao, sea_vao;
     GLuint puff_vao, puff_inst;
     GLuint mote_vao, mote_vbo;
     GLuint shaft_vao, shaft_vbo;
-    GLuint tex_noise, tex_shadow;
+    GLuint tex_noise, tex_shadow, tex_water;
     int w, h, default_fb;
 } G;
 
@@ -235,11 +271,12 @@ static Prog program(const char *vs, const char *fs) {
     U(shadow, "uShadow"); U(noise, "uNoise"); U(suncol, "uSunCol"); U(amb, "uAmb"); U(player, "uPlayer");
     U(bones, "uBones"); U(shade, "uShade"); U(fwd, "uFwd"); U(right, "uRight"); U(up, "uUp"); U(back, "uBack");
     U(tan, "uTan"); U(y, "uY"); U(px, "uPx"); U(rect, "uRect"); U(intensity, "uI"); U(col, "uCol"); U(ring, "uRing");
-    U(c, "uC"); U(a1, "uA1"); U(a2, "uA2"); U(s, "uS");
+    U(c, "uC"); U(a1, "uA1"); U(a2, "uA2"); U(s, "uS"); U(drawn, "uDrawn"); U(waternrm, "uWaterN");
 #undef U
     glUseProgram(P.p);
     if (P.shadow >= 0) glUniform1i(P.shadow, 1);
     if (P.noise >= 0) glUniform1i(P.noise, 0);
+    if (P.waternrm >= 0) glUniform1i(P.waternrm, 2);
     return P;
 }
 
@@ -277,8 +314,8 @@ void game_init(void) {
     world_generate();
     character_build();
     memset(&S, 0, sizeof S);
-    S.pos = V3(0, ground_h(0, 11), 11);
-    S.yaw = 3.14159265f;          // facing -Z: towards the temple, the gate and the sun
+    S.pos = V3(0, ground_h(0, 6), 6);
+    S.yaw = 3.14159265f;          // facing -Z: across the meadow towards the sun and the sea
     S.cam_yaw = S.yaw; S.cam_pitch = 0.16f; S.cam_dist = 5.2f;
     S.joy_id = -1; S.cam_id = -1; S.shade = 1;
     for (int i = 0; i < g_world.npuffs; i++) S.puff_order[i] = i;
@@ -291,7 +328,7 @@ void game_gl_init(void) {
     G.grass = program(GRASS_VS, BAKED_FS);
     G.chr = program(CHAR_VS, BAKED_FS);
     G.sky = program(SKY_VS, SKY_FS);
-    G.sea = program(SEA_VS, SEA_FS);
+    G.water = program(WATER_VS, WATER_FS);
     G.puff = program(PUFF_VS, PUFF_FS);
     G.mote = program(MOTE_VS, MOTE_FS);
     G.shaft = program(SHAFT_VS, SHAFT_FS);
@@ -301,9 +338,18 @@ void game_gl_init(void) {
 
     G.m_ground = upload(&g_world.ground, 0);
     G.m_baked = upload(&g_world.baked, 1);
-    G.m_grass = upload(&g_world.grass, 0);
     G.m_char = upload(&g_char_mesh, 2);
-    for (int i = 0; i < g_world.nrocks; i++) G.m_rocks[i] = upload(&g_world.rocks[i], 1);
+
+    // grass: one blade (5-vertex strip) + all instances in one static buffer
+    static const float blade[] = {-1, 0, 1, 0, -0.92f, 0.86f, 0.92f, 0.86f, 0, 1};
+    glGenBuffers(1, &G.blade_vbo); glBindBuffer(GL_ARRAY_BUFFER, G.blade_vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof blade, blade, GL_STATIC_DRAW);
+    glGenVertexArrays(1, &G.grass_vao); glBindVertexArray(G.grass_vao);
+    glEnableVertexAttribArray(0); glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 8, 0);
+    glGenBuffers(1, &G.grass_vbo); glBindBuffer(GL_ARRAY_BUFFER, G.grass_vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(GrassInst) * g_world.ngrass, g_world.grass, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(1); glVertexAttribDivisor(1, 1);
+    glEnableVertexAttribArray(2); glVertexAttribDivisor(2, 1);
 
     static const float quad[] = {-1, -1, 1, -1, -1, 1, 1, 1};
     glGenBuffers(1, &G.quad_vbo); glBindBuffer(GL_ARRAY_BUFFER, G.quad_vbo);
@@ -345,11 +391,18 @@ void game_gl_init(void) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
     glGenTextures(1, &G.tex_shadow); glBindTexture(GL_TEXTURE_2D, G.tex_shadow);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RG8, SHADOW_N, SHADOW_N, 0, GL_RG, GL_UNSIGNED_BYTE, g_world.shadow);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, SHADOW_N, SHADOW_N, 0, GL_RGBA, GL_UNSIGNED_BYTE, g_world.shadow);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glGenTextures(1, &G.tex_water); glBindTexture(GL_TEXTURE_2D, G.tex_water);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RG8, 256, 256, 0, GL_RG, GL_UNSIGNED_BYTE, g_world.waternrm);
+    glGenerateMipmap(GL_TEXTURE_2D);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
 }
 
 void game_resize(int w, int h) { G.w = w; G.h = h; }
@@ -392,17 +445,21 @@ static void update(float dt) {
     // ---- movement, relative to the camera
     float jx = S.joy_x, jy = S.joy_y, mag = sqrtf(jx * jx + jy * jy);
     v3 cf = V3(sinf(S.cam_yaw), 0, cosf(S.cam_yaw)), cr = V3(-cf.z, 0, cf.x);
-    v3 move = vadd(vmul(cf, jy), vmul(cr, -jx));
+    v3 move = vadd(vmul(cf, jy), vmul(cr, jx));   // cr is screen-right
     float speed = 3.6f * clampf(mag, 0, 1);
     if (mag > 0.08f) {
         float target = atan2f(move.x, move.z);
         S.yaw += angle_diff(target, S.yaw) * clampf(dt * 10.0f, 0, 1);
         v3 dir = vnorm(move);
-        float nx = S.pos.x + dir.x * speed * dt, nz = S.pos.z + dir.z * speed * dt;
+        float wade = smoothstepf(0.1f, -0.6f, ground_h(S.pos.x, S.pos.z));
+        float step = speed * lerpf(1.0f, 0.55f, wade) * dt;
+        float nx = S.pos.x + dir.x * step, nz = S.pos.z + dir.z * step;
         collide_props(&nx, &nz, 0.3f);
-        if (!inside_island(nx, nz, 1.6f)) {                 // invisible soft edge
-            float r = sqrtf(nx * nx + nz * nz), lim = edge_radius(atan2f(nz, nx)) - 1.6f;
-            nx *= lim / r; nz *= lim / r;
+        // wade into the shallows, but not deeper than the knees: slide along that depth line
+        if (ground_h(nx, nz) < -0.7f) {
+            if (ground_h(nx, S.pos.z) >= -0.7f) nz = S.pos.z;
+            else if (ground_h(S.pos.x, nz) >= -0.7f) nx = S.pos.x;
+            else { nx = S.pos.x; nz = S.pos.z; }
         }
         float moved = sqrtf((nx - S.pos.x) * (nx - S.pos.x) + (nz - S.pos.z) * (nz - S.pos.z));
         S.anim.phase += moved * 4.4f;
@@ -424,8 +481,8 @@ static void update(float dt) {
     v3 target = vadd(S.pos, V3(0, 1.25f, 0));
     v3 d = V3(sinf(S.cam_yaw) * cosf(S.cam_pitch), -sinf(S.cam_pitch), cosf(S.cam_yaw) * cosf(S.cam_pitch));
     v3 cp = vsub(target, vmul(d, S.cam_dist));
-    float floor_y = ground_h(cp.x, cp.z) + 0.35f;
-    if (inside_island(cp.x, cp.z, 0) && cp.y < floor_y) cp.y = floor_y;
+    float gh = ground_h(cp.x, cp.z), floor_y = (gh > WATER_Y ? gh : WATER_Y) + 0.35f;
+    if (cp.y < floor_y) cp.y = floor_y;
     S.cam_pos = cp;
 }
 
@@ -443,7 +500,7 @@ static void set_common(const Prog *p, const m4 *vp) {
 }
 
 static const struct { float x, y, z, s; } DISTANT[] = {
-    {-330, -25, -520, 3.0f}, {460, 5, -380, 2.2f}, {-520, 25, 260, 2.6f}, {300, -45, 520, 1.8f}};
+    {-260, 0, -430, 2.6f}, {420, 0, -300, 2.0f}, {-460, 0, 220, 2.4f}, {280, 0, 420, 1.7f}};
 
 void game_frame(float dt) {
     if (dt > 0.1f) dt = 0.1f;
@@ -479,53 +536,62 @@ void game_frame(float dt) {
         glUniform1f(G.chr.shade, S.shade);
         draw_mesh(&G.m_char);
     }
-    // ---- island
+    // ---- island: stones, ground, then meadow grass (chunk-culled, distance-thinned)
     set_common(&G.baked, &vp);
     draw_mesh(&G.m_baked);
     set_common(&G.ground, &vp);
     draw_mesh(&G.m_ground);
-    glDisable(GL_CULL_FACE);
-    set_common(&G.grass, &vp);
-    glUniform3f(G.grass.player, S.pos.x, S.pos.y, S.pos.z);
-    draw_mesh(&G.m_grass);
-    glEnable(GL_CULL_FACE);
-    // ---- floating rocks (bobbing)
-    set_common(&G.baked, &vp);
-    for (int i = 0; i < g_world.nrocks; i++) {
-        v3 p = g_world.rock_pos[i];
-        m4 m = m4_mul(m4_translate(p.x, p.y + 0.6f * sinf(S.t * 0.4f + i * 1.7f), p.z), m4_roty(S.t * 0.03f * (i % 2 ? 1 : -1) + i));
-        glUniformMatrix4fv(G.baked.model, 1, GL_FALSE, m.m);
-        draw_mesh(&G.m_rocks[i]);
+    {
+        glDisable(GL_CULL_FACE);
+        set_common(&G.grass, &vp);
+        glUniform3f(G.grass.player, S.pos.x, S.pos.y, S.pos.z);
+        glUniform3f(G.grass.right, right.x, right.y, right.z);
+        glBindVertexArray(G.grass_vao);
+        glBindBuffer(GL_ARRAY_BUFFER, G.grass_vbo);
+        float tx = tanf(fovy * 0.5f) * aspect, ty = tanf(fovy * 0.5f);
+        for (int i = 0; i < g_world.nchunks; i++) {
+            const GrassChunk *c = &g_world.chunks[i];
+            float gy = ground_h(c->cx, c->cz);
+            float p4[4] = {c->cx, gy, c->cz, 1}, vc[4];
+            m4_xform4(&view, p4, vc);
+            float rad = 7.0f, depth = -vc[2];
+            if (depth < -rad || depth > 80.0f + rad) continue;                     // behind / too far
+            if (fabsf(vc[0]) > depth * tx + rad * 1.3f || fabsf(vc[1]) > depth * ty + rad * 1.3f) continue;
+            float lod = lerpf(1.0f, 0.10f, smoothstepf(12.0f, 70.0f, depth));
+            int n = (int)(c->count * lod);
+            if (n < 1) continue;
+            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(GrassInst), (void *)(sizeof(GrassInst) * (size_t)c->start));
+            glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(GrassInst), (void *)(sizeof(GrassInst) * (size_t)c->start + 12));
+            glUniform1f(G.grass.drawn, (float)n);
+            glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 5, n);
+        }
+        glEnable(GL_CULL_FACE);
     }
-    // ---- distant islands: same meshes, scaled, drowned in haze
+    // ---- distant islands on the horizon: same meshes, scaled, drowned in haze
     for (int i = 0; i < 4; i++) {
-        m4 m = m4_mul(m4_translate(DISTANT[i].x, DISTANT[i].y + 2.0f * sinf(S.t * 0.1f + i), DISTANT[i].z),
-                      m4_mul(m4_roty(i * 1.3f), m4_scale(DISTANT[i].s, DISTANT[i].s, DISTANT[i].s)));
+        m4 m = m4_mul(m4_translate(DISTANT[i].x, DISTANT[i].y, DISTANT[i].z),
+                      m4_mul(m4_roty(i * 1.3f), m4_scale(DISTANT[i].s, DISTANT[i].s * 1.4f, DISTANT[i].s)));
         set_common(&G.baked, &vp);
         glUniformMatrix4fv(G.baked.model, 1, GL_FALSE, m.m);
-        glUniform1f(G.baked.fogb, 0.12f);
+        glUniform1f(G.baked.fogb, 0.10f);
         draw_mesh(&G.m_baked);
         set_common(&G.ground, &vp);
         glUniformMatrix4fv(G.ground.model, 1, GL_FALSE, m.m);
-        glUniform1f(G.ground.fogb, 0.12f);
+        glUniform1f(G.ground.fogb, 0.10f);
         draw_mesh(&G.m_ground);
     }
-    // ---- cloud sea, then sky behind everything
+    // ---- water (blended over the sea bed, writes depth so the sky skips it), then sky
     glDisable(GL_CULL_FACE);
-#ifndef __ANDROID__
-    if (getenv("SKIP_SEA")) goto skip_sea;
-#endif
-    set_common(&G.sea, &vp);
-    glUniform1f(G.sea.y, -58.0f);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    set_common(&G.water, &vp);
+    glUniform1f(G.water.y, WATER_Y);
+    glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, G.tex_water);
+    glActiveTexture(GL_TEXTURE0);
     glBindVertexArray(G.sea_vao);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-#ifndef __ANDROID__
-skip_sea:
-#endif
+    glDisable(GL_BLEND);
     glDepthMask(GL_FALSE);
-#ifndef __ANDROID__
-    if (getenv("SKIP_SKY")) goto skip_sky;
-#endif
     set_common(&G.sky, &vp);
     glUniform3f(G.sky.fwd, fwd.x, fwd.y, fwd.z);
     glUniform3f(G.sky.right, right.x, right.y, right.z);
@@ -533,9 +599,6 @@ skip_sea:
     glUniform2f(G.sky.tan, tanf(fovy * 0.5f) * aspect, tanf(fovy * 0.5f));
     glBindVertexArray(G.empty_vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
-#ifndef __ANDROID__
-skip_sky:
-#endif
 
     // ---- transparents
     glEnable(GL_BLEND);

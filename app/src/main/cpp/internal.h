@@ -31,11 +31,12 @@ float frand(void);                 // 0..1
 float frand2(float a, float b);    // a..b
 
 // ---------------------------------------------------------------- world queries
-#define ISLAND_EXTENT 36.0f        // shadow map / height cache covers [-36,36]^2
+#define ISLAND_EXTENT 52.0f        // shadow / height maps cover [-52,52]^2
 #define SHADOW_N 256
+#define WATER_Y 0.0f
 float edge_radius(float theta);
 float terrain_h(float x, float z);         // analytic terrain (no props)
-float ground_h(float x, float z);          // walkable height: terrain or platform
+float ground_h(float x, float z);          // walkable height (same as terrain now)
 float occlusion_ray(v3 p, v3 d);           // 1 = lit, 0 = blocked
 float sun_shadow(v3 p, int samples);       // soft sun visibility
 float shadow_sample(float x, float z);     // baked shadow map lookup (CPU copy)
@@ -71,21 +72,25 @@ typedef struct { float p[3]; int8_t n[4]; uint8_t c[4]; uint8_t b[4]; } CVert; /
 typedef struct { void *v; int nv; uint16_t *ix; int ni; } CpuMesh;
 
 // world.c output
+typedef struct { float p[3]; uint8_t d[4]; } GrassInst;   // d: height, random, colour variation, flower
+typedef struct { int start, count; float cx, cz; } GrassChunk;
+#define MAX_CHUNKS 196
 typedef struct {
-    CpuMesh ground;     // GVert, indexed (terrain top + platform top)
-    CpuMesh baked;      // BVert, indexed (island underside + props)
-    CpuMesh grass;      // GVert, non-indexed triangles
-    CpuMesh rocks[8];   // BVert, small floating rocks
-    v3 rock_pos[8];
-    int nrocks;
+    CpuMesh ground;     // GVert, indexed: terrain incl. beach and sea bed
+    CpuMesh baked;      // BVert, indexed: cairns, rocks, sea stacks
+    GrassInst *grass; int ngrass;
+    GrassChunk chunks[MAX_CHUNKS]; int nchunks;
     float motes[4 * 160]; int nmotes;   // x, groundY, z, seed
     float puffs[8 * 320]; int npuffs;   // x,y,z,size, seed,drift,0,0
-    uint8_t shadow[SHADOW_N * SHADOW_N * 2];
+    uint8_t shadow[SHADOW_N * SHADOW_N * 4];   // R sun visibility, G AO, B terrain height, A unused
     uint8_t noise[256 * 256 * 2];
+    uint8_t waternrm[256 * 256 * 2];
     v3 shafts[8]; int nshafts;
 } World;
 extern World g_world;
 void world_generate(void);
+#define HEIGHT_MIN -8.0f
+#define HEIGHT_RANGE 16.0f
 
 // character.c
 #define NBONES 15
