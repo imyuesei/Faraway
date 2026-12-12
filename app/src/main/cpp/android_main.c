@@ -2,6 +2,7 @@
 // (android:hasCode="false"), so there is no Dalvik heap, no JNI calls per frame and
 // the APK is tiny.
 #include <android_native_app_glue.h>
+#include <android/window.h>
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <time.h>
