@@ -17,13 +17,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-
-      - name: Bundle the game
-        run: npm ci && npm run build
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -33,11 +26,13 @@ jobs:
         with:
           gradle-version: 8.11.1
 
-      - name: Build APK
-        run: gradle -p android assembleRelease --no-daemon
+      - name: Build APK (native C + GLES3, release)
+        run: gradle assembleRelease --no-daemon
 
       - name: Collect APK
-        run: cp android/app/build/outputs/apk/release/app-release.apk Faraway.apk
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk Faraway.apk
+          ls -la Faraway.apk
 
       - uses: actions/upload-artifact@v4
         with:
@@ -53,4 +48,4 @@ jobs:
           gh release create latest Faraway.apk \
             --target "$GITHUB_SHA" \
             --title "Faraway — latest build" \
-            --notes "Built from ${GITHUB_SHA::7} on ${GITHUB_REF_NAME}. Download Faraway.apk and open it on your Android phone (allow installs from unknown sources)."
+            --notes "Built from ${GITHUB_SHA::7} on ${GITHUB_REF_NAME}. Download Faraway.apk on your Android phone and open it (allow installs from unknown sources)."

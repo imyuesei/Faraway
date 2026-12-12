@@ -1,7 +1,7 @@
-node_modules/
-android/app/src/main/assets/www/
-android/.gradle/
-android/build/
-android/app/build/
-android/local.properties
-*.apk
+.gradle/
+build/
+app/.cxx/
+local.properties
+*.iml
+.idea/
+tools/out/
